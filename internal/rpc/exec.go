@@ -266,6 +266,13 @@ func (rpc *RPC) Exec(stream grpc.BidiStreamingServer[v1.ExecRequest, v1.ExecResp
 
 	group, _ := errgroup.WithContext(stream.Context())
 
+	// Stop the command when an output consumer can no longer drain its pipes.
+	failOutput := func(err error) error {
+		_ = cmd.Cancel()
+
+		return err
+	}
+
 	// Handle standard output from the command
 	group.Go(func() error {
 		buf := make([]byte, standardStreamsBufferSize)
@@ -282,7 +289,7 @@ func (rpc *RPC) Exec(stream grpc.BidiStreamingServer[v1.ExecRequest, v1.ExecResp
 					return nil
 				}
 
-				return err
+				return failOutput(err)
 			}
 
 			if err := sendResponse(&v1.ExecResponse{
@@ -292,7 +299,7 @@ func (rpc *RPC) Exec(stream grpc.BidiStreamingServer[v1.ExecRequest, v1.ExecResp
 					},
 				},
 			}); err != nil {
-				return err
+				return failOutput(err)
 			}
 		}
 	})
@@ -312,7 +319,7 @@ func (rpc *RPC) Exec(stream grpc.BidiStreamingServer[v1.ExecRequest, v1.ExecResp
 						return nil
 					}
 
-					return err
+					return failOutput(err)
 				}
 
 				if err := sendResponse(&v1.ExecResponse{
@@ -322,14 +329,15 @@ func (rpc *RPC) Exec(stream grpc.BidiStreamingServer[v1.ExecRequest, v1.ExecResp
 						},
 					},
 				}); err != nil {
-					return err
+					return failOutput(err)
 				}
 			}
 		})
 	}
 
-	if err := group.Wait(); err != nil {
-		zap.S().Warnf("%v", err)
+	outputErr := group.Wait()
+	if outputErr != nil {
+		zap.S().Warnf("%v", outputErr)
 	}
 
 	// Wait for the command to finish
@@ -343,6 +351,10 @@ func (rpc *RPC) Exec(stream grpc.BidiStreamingServer[v1.ExecRequest, v1.ExecResp
 	case err := <-fromClientErrCh:
 		return err
 	default:
+	}
+
+	if outputErr != nil {
+		return outputErr
 	}
 
 	exitCode := 0
