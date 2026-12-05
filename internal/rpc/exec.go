@@ -265,14 +265,15 @@ func (rpc *RPC) Exec(stream grpc.BidiStreamingServer[v1.ExecRequest, v1.ExecResp
 
 	group, _ := errgroup.WithContext(stream.Context())
 
+	// Stop the command when an output consumer can no longer drain its pipes.
+	failOutput := func(err error) error {
+		_ = cmd.Cancel()
+
+		return err
+	}
+
 	// Handle standard output from the command
-	group.Go(func() (copyErr error) {
-		defer func() {
-			// A failed output consumer cannot drain the child's pipes.
-			if copyErr != nil {
-				_ = cmd.Cancel()
-			}
-		}()
+	group.Go(func() error {
 		buf := make([]byte, standardStreamsBufferSize)
 
 		for {
@@ -287,7 +288,7 @@ func (rpc *RPC) Exec(stream grpc.BidiStreamingServer[v1.ExecRequest, v1.ExecResp
 					return nil
 				}
 
-				return err
+				return failOutput(err)
 			}
 
 			if err := sendResponse(&v1.ExecResponse{
@@ -297,7 +298,7 @@ func (rpc *RPC) Exec(stream grpc.BidiStreamingServer[v1.ExecRequest, v1.ExecResp
 					},
 				},
 			}); err != nil {
-				return err
+				return failOutput(err)
 			}
 		}
 	})
@@ -307,13 +308,7 @@ func (rpc *RPC) Exec(stream grpc.BidiStreamingServer[v1.ExecRequest, v1.ExecResp
 	// Note that it makes no sense to handle standard error when TTY is requested
 	// because in this case stdout and stderr will point to the same file descriptor
 	if !firstExecRequestCommand.Command.Tty {
-		group.Go(func() (copyErr error) {
-			defer func() {
-				// A failed output consumer cannot drain the child's pipes.
-				if copyErr != nil {
-					_ = cmd.Cancel()
-				}
-			}()
+		group.Go(func() error {
 			buf := make([]byte, standardStreamsBufferSize)
 
 			for {
@@ -323,7 +318,7 @@ func (rpc *RPC) Exec(stream grpc.BidiStreamingServer[v1.ExecRequest, v1.ExecResp
 						return nil
 					}
 
-					return err
+					return failOutput(err)
 				}
 
 				if err := sendResponse(&v1.ExecResponse{
@@ -333,7 +328,7 @@ func (rpc *RPC) Exec(stream grpc.BidiStreamingServer[v1.ExecRequest, v1.ExecResp
 						},
 					},
 				}); err != nil {
-					return err
+					return failOutput(err)
 				}
 			}
 		})

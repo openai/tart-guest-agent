@@ -84,7 +84,13 @@ func TestExecGRPCOutputLimitDoesNotKeepCommandAlive(t *testing.T) {
 	agent, err := New(listener)
 	require.NoError(t, err)
 	agent.grpcServer.Stop()
-	agent.grpcServer = grpc.NewServer(grpc.MaxSendMsgSize(128))
+	handlerDone := make(chan struct{})
+	agent.grpcServer = grpc.NewServer(grpc.MaxSendMsgSize(128),
+		grpc.StreamInterceptor(func(srv any, stream grpc.ServerStream, _ *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+			defer close(handlerDone)
+
+			return handler(srv, stream)
+		}))
 	v1.RegisterAgentServer(agent.grpcServer, agent)
 	serve := make(chan error, 1)
 	go func() { serve <- agent.grpcServer.Serve(listener) }()
@@ -117,6 +123,13 @@ func TestExecGRPCOutputLimitDoesNotKeepCommandAlive(t *testing.T) {
 	}()
 	_, err = stream.Recv()
 	require.Equal(t, codes.ResourceExhausted, status.Code(err))
+	// A terminal status may reach the client before the server handler reaps
+	// the command. Wait for the actual handler return, without cancelling it.
+	select {
+	case <-handlerDone:
+	case <-ctx.Done():
+		t.Fatal("server handler did not finish before the caller deadline")
+	}
 	require.NoError(t, ctx.Err(), "the server must fail before the caller deadline")
 	require.ErrorIs(t, syscall.Kill(pid, 0), syscall.ESRCH)
 }
