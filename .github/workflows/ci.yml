@@ -41,9 +41,9 @@ jobs:
           go-version-file: go.mod
           cache: true
       - name: Install system dependencies
-        run: sudo apt-get update && sudo apt-get install --yes libx11-dev
+        run: sudo apt-get update && sudo apt-get install --yes libx11-dev xvfb xauth
       - name: Run tests
-        run: go test -v ./...
+        run: xvfb-run -a env TART_TEST_X11_CLIPBOARD=1 go test -v ./...
 
   test-macos:
     name: Test (macOS)
