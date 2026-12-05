@@ -45,20 +45,8 @@ func (agent *VDAgent) Run(ctx context.Context) error {
 	clipboardCh := clipboard.Watch(subCtx, clipboard.FmtText)
 
 	for {
-		// Check for cancellation and clipboard changes
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case newClipboardState, ok := <-clipboardCh:
-			if !ok {
-				return errors.New("clipboard watch channel closed")
-			}
-			if err := agent.processClipboardState(newClipboardState.Bytes); err != nil {
-				return err
-			}
-			agent.lastClipboardState = newClipboardState.Bytes
-		default:
-			// Nothing, proceed
+		if err := agent.pollClipboard(ctx, clipboardCh); err != nil {
+			return err
 		}
 
 		if err := agent.serialPort.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
@@ -160,8 +148,8 @@ func (agent *VDAgent) Run(ctx context.Context) error {
 
 			zap.S().Debugf("I: VD_AGENT_CLIPBOARD: %s", vdAgentClipboard)
 
-			if _, err := clipboard.Write(ctx, clipboard.FmtText, vdAgentClipboard.Data); err != nil {
-				return fmt.Errorf("failed to write clipboard: %w", err)
+			if err := agent.processHostClipboard(ctx, vdAgentClipboard.Data); err != nil {
+				return err
 			}
 		case vd.VD_AGENT_CLIPBOARD_REQUEST:
 			vdAgentClipboardRequest, err := vd.DecodeVDAgentClipboardRequest(bytes.NewReader(vdiAgentMessage.Data))
@@ -216,9 +204,45 @@ func (agent *VDAgent) Close() error {
 	return agent.serialPort.Close()
 }
 
+func (agent *VDAgent) processHostClipboard(ctx context.Context, data []byte) error {
+	if _, err := clipboard.Write(ctx, clipboard.FmtText, data); err != nil {
+		return fmt.Errorf("failed to write clipboard: %w", err)
+	}
+
+	// The watcher must not announce this host-originated write back to the host:
+	// a plain-text grab would replace any rich or file data on its clipboard.
+	agent.lastClipboardState = bytes.Clone(data)
+
+	return nil
+}
+
+// pollClipboard checks for a pending change before the next serial read.
+func (agent *VDAgent) pollClipboard(ctx context.Context, changes <-chan clipboard.Data) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case _, ok := <-changes:
+		if !ok {
+			return errors.New("clipboard watch channel closed")
+		}
+	default:
+		return nil
+	}
+
+	// A queued notification can predate a host write. Read the current text
+	// so a stale snapshot cannot reclaim the host's clipboard.
+	current, err := clipboard.Read(ctx, clipboard.FmtText)
+	if err != nil && !errors.Is(err, clipboard.ErrNoData) {
+		return fmt.Errorf("failed to read clipboard: %w", err)
+	}
+
+	return agent.processClipboardState(current)
+}
+
 func (agent *VDAgent) processClipboardState(newClipboardState []byte) error {
-	if bytes.Equal(agent.lastClipboardState, newClipboardState) {
-		// Nothing changed since the last VD_AGENT_CLIPBOARD_GRAB from us
+	// SPICE text may be NUL-terminated while the clipboard watcher omits it.
+	if bytes.Equal(bytes.TrimRight(agent.lastClipboardState, "\x00"), bytes.TrimRight(newClipboardState, "\x00")) {
+		// This value was already written by the host or advertised by us.
 		return nil
 	}
 
@@ -248,8 +272,9 @@ func (agent *VDAgent) processClipboardState(newClipboardState []byte) error {
 		return err
 	}
 
+	agent.lastClipboardState = bytes.Clone(newClipboardState)
+
 	zap.S().Debugf("O: VD_AGENT_CLIPBOARD_GRAB")
 
 	return nil
-
 }
