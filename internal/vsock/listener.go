@@ -1,9 +1,11 @@
 package vsock
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"os"
+	"runtime"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -33,35 +35,53 @@ func Listen(port uint32) (net.Listener, error) {
 		return nil, err
 	}
 
-	return &listener{
+	listener := &listener{
 		file: os.NewFile(uintptr(socketFD), "vsock"),
 		port: port,
-	}, nil
+	}
+	if runtime.GOOS == "darwin" {
+		// Darwin can disconnect a VSOCK listener without waking read waiters.
+		// Its write-side hangup must close the file to wake Accept.
+		go listener.closeOnHangup()
+	}
+
+	return listener, nil
 }
 
 func (listener *listener) Accept() (net.Conn, error) {
-	socketFD, err := acceptSocket(listener.file)
-	if err != nil {
-		return nil, err
-	}
+	for {
+		socketFD, err := acceptSocket(listener.file)
+		if err != nil {
+			return nil, err
+		}
 
-	peerName, err := unix.Getpeername(socketFD)
-	if err != nil {
-		_ = unix.Close(socketFD)
-		return nil, fmt.Errorf("failed to get a peer name for an AF_VSOCK connection %w", err)
-	}
+		peerName, err := unix.Getpeername(socketFD)
+		if err != nil {
+			_ = unix.Close(socketFD)
+			// Darwin reports EINVAL for a socket that has been shut down.
+			if err == unix.ENOTCONN || err == unix.EINVAL {
+				continue
+			}
+			return nil, fmt.Errorf("failed to get a peer name for an AF_VSOCK connection %w", err)
+		}
 
-	peerNameVM, ok := peerName.(*unix.SockaddrVM)
-	if !ok {
-		_ = unix.Close(socketFD)
-		return nil, fmt.Errorf("accepted a non-AF_VSOCK connection on an AF_VSOCK socket")
-	}
+		peerNameVM, ok := peerName.(*unix.SockaddrVM)
+		if !ok {
+			_ = unix.Close(socketFD)
+			return nil, errors.New("accepted a non-AF_VSOCK connection on an AF_VSOCK socket")
+		}
 
-	return &conn{
-		file:       os.NewFile(uintptr(socketFD), "vsock"),
-		localPort:  listener.port,
-		remotePort: peerNameVM.Port,
-	}, nil
+		if peerNameVM.CID != unix.VMADDR_CID_HOST {
+			_ = unix.Close(socketFD)
+			continue
+		}
+
+		return &conn{
+			file:       os.NewFile(uintptr(socketFD), "vsock"),
+			localPort:  listener.port,
+			remotePort: peerNameVM.Port,
+		}, nil
+	}
 }
 
 func (listener *listener) Addr() net.Addr {
@@ -70,6 +90,28 @@ func (listener *listener) Addr() net.Addr {
 
 func (listener *listener) Close() error {
 	return listener.file.Close()
+}
+
+func (listener *listener) closeOnHangup() {
+	defer listener.Close()
+
+	raw, err := listener.file.SyscallConn()
+	if err != nil {
+		return
+	}
+
+	_ = raw.Write(func(fd uintptr) bool {
+		fds := []unix.PollFd{{
+			Fd:     int32(fd),
+			Events: unix.POLLOUT,
+		}}
+		for {
+			_, err := unix.Poll(fds, 0)
+			if err != unix.EINTR {
+				return err != nil || fds[0].Revents&unix.POLLHUP != 0
+			}
+		}
+	})
 }
 
 func newSocket(domain int) (int, error) {
@@ -103,7 +145,7 @@ func acceptSocket(file *os.File) (int, error) {
 
 		for {
 			socketFD, _, acceptErr = unix.Accept(int(listenerFD))
-			if acceptErr != unix.EINTR {
+			if acceptErr != unix.EINTR && acceptErr != unix.ECONNABORTED {
 				break
 			}
 		}

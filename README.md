@@ -14,6 +14,9 @@ Currently implemented features:
 * `tart ip --resolver=agent` support (`--run-rpc`)
     * allows resolving VM's IP address without relying on DHCP leases and/or an ARP table
 
+The RPC service accepts connections only from the host. Guest-local connections
+are closed before any RPC is processed.
+
 To run all features appropriate for a given context, use component groups:
 
 * `--run-daemon`
