@@ -3,11 +3,14 @@ package vsock
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -19,6 +22,71 @@ import (
 )
 
 const socketTestTimeout = 5 * time.Second
+
+func TestListenerRejectsGuestLocalConnections(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("requires a macOS guest with VSOCK loopback")
+	}
+
+	netListener, err := Listen(unix.VMADDR_PORT_ANY)
+	if errors.Is(err, unix.ENODEV) || errors.Is(err, unix.ENOTSUP) ||
+		errors.Is(err, unix.EAFNOSUPPORT) || errors.Is(err, unix.EPERM) {
+		t.Skipf("VSOCK unavailable: %v", err)
+	}
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, netListener.Close()) })
+	listener, isListener := netListener.(*listener)
+	require.True(t, isListener)
+
+	raw, err := listener.file.SyscallConn()
+	require.NoError(t, err)
+	var cid int
+	var address unix.Sockaddr
+	var addressErr error
+	require.NoError(t, raw.Control(func(fd uintptr) {
+		cid, addressErr = unix.IoctlGetInt(int(fd), unix.IOCTL_VM_SOCKETS_GET_LOCAL_CID)
+		if addressErr == nil {
+			address, addressErr = unix.Getsockname(int(fd))
+		}
+	}))
+	require.NoError(t, addressErr)
+	require.Greater(t, cid, unix.VMADDR_CID_HOST)
+	addressVM, isVMAddress := address.(*unix.SockaddrVM)
+	require.True(t, isVMAddress)
+
+	guestAddress := &unix.SockaddrVM{
+		CID:  uint32(cid),
+		Port: addressVM.Port,
+	}
+
+	for _, name := range []string{"connected peer", "closed peer"} {
+		t.Run(name, func(t *testing.T) {
+			socketFD, err := unix.Socket(unix.AF_VSOCK, unix.SOCK_STREAM, 0)
+			require.NoError(t, err)
+			client := os.NewFile(uintptr(socketFD), "guest-local client")
+			t.Cleanup(func() { _ = client.Close() })
+			timeout := unix.NsecToTimeval(socketTestTimeout.Nanoseconds())
+			require.NoError(t, unix.SetsockoptTimeval(socketFD, unix.SOL_SOCKET, unix.SO_SNDTIMEO, &timeout))
+			require.NoError(t, unix.SetsockoptTimeval(socketFD, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &timeout))
+			require.NoError(t, unix.Connect(socketFD, guestAddress))
+			if name == "closed peer" {
+				require.NoError(t, client.Close())
+			}
+
+			require.NoError(t, listener.file.SetReadDeadline(time.Now().Add(20*time.Millisecond)))
+			connection, err := listener.Accept()
+			if connection != nil {
+				_ = connection.Close()
+			}
+			require.ErrorIs(t, err, os.ErrDeadlineExceeded, "reject the local peer and keep accepting")
+
+			if name == "connected peer" {
+				_, err = client.Read(make([]byte, 1))
+				require.ErrorIs(t, err, io.EOF, "close the rejected socket")
+			}
+		})
+	}
+}
 
 func TestMain(m *testing.M) {
 	if path := os.Getenv("TART_GUEST_AGENT_TEST_SOCKET_PATH"); path != "" {

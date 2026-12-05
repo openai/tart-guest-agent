@@ -38,7 +38,15 @@ func New(listener net.Listener, execWrapper ...string) (*RPC, error) {
 }
 
 func (rpc *RPC) Run(ctx context.Context) error {
+	ctx, cancel := context.WithCancel(ctx)
+	stopped := make(chan struct{})
+	defer func() {
+		cancel()
+		<-stopped
+	}()
+
 	go func() {
+		defer close(stopped)
 		<-ctx.Done()
 
 		rpc.grpcServer.Stop()

@@ -1,6 +1,7 @@
 package vsock
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -40,28 +41,39 @@ func Listen(port uint32) (net.Listener, error) {
 }
 
 func (listener *listener) Accept() (net.Conn, error) {
-	socketFD, err := acceptSocket(listener.file)
-	if err != nil {
-		return nil, err
-	}
+	for {
+		socketFD, err := acceptSocket(listener.file)
+		if err != nil {
+			return nil, err
+		}
 
-	peerName, err := unix.Getpeername(socketFD)
-	if err != nil {
-		_ = unix.Close(socketFD)
-		return nil, fmt.Errorf("failed to get a peer name for an AF_VSOCK connection %w", err)
-	}
+		peerName, err := unix.Getpeername(socketFD)
+		if err != nil {
+			_ = unix.Close(socketFD)
+			// Darwin reports EINVAL for a socket that has been shut down.
+			if err == unix.ENOTCONN || err == unix.EINVAL {
+				continue
+			}
+			return nil, fmt.Errorf("failed to get a peer name for an AF_VSOCK connection %w", err)
+		}
 
-	peerNameVM, ok := peerName.(*unix.SockaddrVM)
-	if !ok {
-		_ = unix.Close(socketFD)
-		return nil, fmt.Errorf("accepted a non-AF_VSOCK connection on an AF_VSOCK socket")
-	}
+		peerNameVM, ok := peerName.(*unix.SockaddrVM)
+		if !ok {
+			_ = unix.Close(socketFD)
+			return nil, errors.New("accepted a non-AF_VSOCK connection on an AF_VSOCK socket")
+		}
 
-	return &conn{
-		file:       os.NewFile(uintptr(socketFD), "vsock"),
-		localPort:  listener.port,
-		remotePort: peerNameVM.Port,
-	}, nil
+		if peerNameVM.CID != unix.VMADDR_CID_HOST {
+			_ = unix.Close(socketFD)
+			continue
+		}
+
+		return &conn{
+			file:       os.NewFile(uintptr(socketFD), "vsock"),
+			localPort:  listener.port,
+			remotePort: peerNameVM.Port,
+		}, nil
+	}
 }
 
 func (listener *listener) Addr() net.Addr {
@@ -103,7 +115,7 @@ func acceptSocket(file *os.File) (int, error) {
 
 		for {
 			socketFD, _, acceptErr = unix.Accept(int(listenerFD))
-			if acceptErr != unix.EINTR {
+			if acceptErr != unix.EINTR && acceptErr != unix.ECONNABORTED {
 				break
 			}
 		}
