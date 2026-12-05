@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"runtime"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -34,10 +35,17 @@ func Listen(port uint32) (net.Listener, error) {
 		return nil, err
 	}
 
-	return &listener{
+	listener := &listener{
 		file: os.NewFile(uintptr(socketFD), "vsock"),
 		port: port,
-	}, nil
+	}
+	if runtime.GOOS == "darwin" {
+		// Darwin can disconnect a VSOCK listener without waking read waiters.
+		// Its write-side hangup must close the file to wake Accept.
+		go listener.closeOnHangup()
+	}
+
+	return listener, nil
 }
 
 func (listener *listener) Accept() (net.Conn, error) {
@@ -82,6 +90,28 @@ func (listener *listener) Addr() net.Addr {
 
 func (listener *listener) Close() error {
 	return listener.file.Close()
+}
+
+func (listener *listener) closeOnHangup() {
+	defer listener.Close()
+
+	raw, err := listener.file.SyscallConn()
+	if err != nil {
+		return
+	}
+
+	_ = raw.Write(func(fd uintptr) bool {
+		fds := []unix.PollFd{{
+			Fd:     int32(fd),
+			Events: unix.POLLOUT,
+		}}
+		for {
+			_, err := unix.Poll(fds, 0)
+			if err != unix.EINTR {
+				return err != nil || fds[0].Revents&unix.POLLHUP != 0
+			}
+		}
+	})
 }
 
 func newSocket(domain int) (int, error) {

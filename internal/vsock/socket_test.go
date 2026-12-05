@@ -88,6 +88,50 @@ func TestListenerRejectsGuestLocalConnections(t *testing.T) {
 	}
 }
 
+func TestListenerClosesOnHangup(t *testing.T) {
+	for _, mode := range []string{"peer hangup", "listener close"} {
+		t.Run(mode, func(t *testing.T) {
+			file, path := newAcceptTestListener(t)
+			dialer := net.Dialer{Timeout: socketTestTimeout}
+			peer, err := dialer.DialContext(t.Context(), "unix", path)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = peer.Close() })
+
+			fd, err := acceptSocket(file)
+			require.NoError(t, err)
+			listener := &listener{file: os.NewFile(uintptr(fd), "hangup test")}
+			t.Cleanup(func() { _ = listener.Close() })
+
+			stopped := make(chan struct{})
+			go func() {
+				listener.closeOnHangup()
+				close(stopped)
+			}()
+
+			select {
+			case <-stopped:
+				t.Fatal("watcher stopped before hangup or close")
+			case <-time.After(20 * time.Millisecond):
+			}
+
+			if mode == "peer hangup" {
+				require.NoError(t, peer.Close())
+			} else {
+				require.NoError(t, listener.Close())
+			}
+
+			select {
+			case <-stopped:
+			case <-time.After(socketTestTimeout):
+				t.Fatal("listener watcher did not stop")
+			}
+
+			_, err = listener.file.Stat()
+			require.ErrorIs(t, err, os.ErrClosed)
+		})
+	}
+}
+
 func TestMain(m *testing.M) {
 	if path := os.Getenv("TART_GUEST_AGENT_TEST_SOCKET_PATH"); path != "" {
 		if err := checkInheritedSockets(path); err != nil {

@@ -16,12 +16,7 @@ import (
 )
 
 func TestRunClosesConnections(t *testing.T) {
-	for _, cancelContext := range []bool{false, true} {
-		name := "accept failure"
-		if cancelContext {
-			name = "context cancellation"
-		}
-
+	for _, name := range []string{"accept failure", "context cancellation"} {
 		t.Run(name, func(t *testing.T) {
 			listener := bufconn.Listen(1024)
 			agent, err := New(listener)
@@ -49,15 +44,15 @@ func TestRunClosesConnections(t *testing.T) {
 			require.Equal(t, codes.Unknown, status.Code(err))
 			require.Equal(t, `exec "missing" is not running`, status.Convert(err).Message())
 
-			if cancelContext {
-				cancel()
-			} else {
+			if name == "accept failure" {
 				require.NoError(t, listener.Close())
+			} else {
+				cancel()
 			}
 
 			select {
 			case err := <-runResult:
-				if cancelContext {
+				if name == "context cancellation" {
 					require.NoError(t, err)
 				} else {
 					require.Error(t, err)
