@@ -81,6 +81,9 @@ func TestAcceptSocketWaitsForConnection(t *testing.T) {
 
 func TestAcceptSocketUnblocksOnClose(t *testing.T) {
 	file, _ := newAcceptTestListener(t)
+	// Deadline expiry must not stand in for Close waking the pending accept.
+	require.NoError(t, file.SetReadDeadline(time.Time{}))
+
 	accepted := make(chan error, 1)
 	go func() {
 		fd, err := acceptSocket(file)
