@@ -86,7 +86,12 @@ func TestExecGRPCOutputLimitDoesNotKeepCommandAlive(t *testing.T) {
 	agent.grpcServer.Stop()
 	handlerDone := make(chan struct{})
 	agent.grpcServer = grpc.NewServer(grpc.MaxSendMsgSize(128),
-		grpc.StreamInterceptor(func(srv any, stream grpc.ServerStream, _ *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+		grpc.StreamInterceptor(func(
+			srv any,
+			stream grpc.ServerStream,
+			_ *grpc.StreamServerInfo,
+			handler grpc.StreamHandler,
+		) error {
 			defer close(handlerDone)
 
 			return handler(srv, stream)
