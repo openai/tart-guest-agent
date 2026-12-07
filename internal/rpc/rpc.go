@@ -38,11 +38,9 @@ func New(listener net.Listener, execWrapper ...string) (*RPC, error) {
 }
 
 func (rpc *RPC) Run(ctx context.Context) error {
-	go func() {
-		<-ctx.Done()
-
-		rpc.grpcServer.Stop()
-	}()
+	stop := context.AfterFunc(ctx, rpc.grpcServer.Stop)
+	defer stop()
+	defer rpc.grpcServer.Stop()
 
 	return rpc.grpcServer.Serve(rpc.listener)
 }
