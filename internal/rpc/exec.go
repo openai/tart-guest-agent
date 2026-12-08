@@ -190,7 +190,7 @@ func (rpc *RPC) Exec(stream grpc.BidiStreamingServer[v1.ExecRequest, v1.ExecResp
 	}
 
 	go func() {
-		var stdinClosed bool
+		var stdinClosed, stdinGone bool
 
 		for {
 			request, err := stream.Recv()
@@ -230,7 +230,19 @@ func (rpc *RPC) Exec(stream grpc.BidiStreamingServer[v1.ExecRequest, v1.ExecResp
 					continue
 				}
 
+				// Discard input once the command no longer reads its standard input
+				if stdinGone {
+					continue
+				}
+
 				if _, err := stdin.Write(typedAction.StandardInput.GetData()); err != nil {
+					// The command closed its standard input or exited, which is not a client error
+					if errors.Is(err, syscall.EPIPE) || errors.Is(err, os.ErrClosed) {
+						stdinGone = true
+
+						continue
+					}
+
 					reportClientError(err)
 
 					return
