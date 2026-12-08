@@ -145,24 +145,46 @@ func TestExecClosesStandardInputOnEmptyChunk(t *testing.T) {
 }
 
 func TestExecIgnoresStandardInputAfterCommandClosesIt(t *testing.T) {
+	releasePath := filepath.Join(t.TempDir(), "release")
+	require.NoError(t, syscall.Mkfifo(releasePath, 0o600))
+
+	//nolint:gosec // The FIFO is created under t.TempDir above.
+	release, err := os.OpenFile(releasePath, os.O_RDWR, 0)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, release.Close()) })
+
 	_, stream, result := startExecTest(t, &v1.ExecRequest_Command{
 		Name:        execTestShell,
-		Args:        []string{"-c", "exec 0<&-; printf ready; sleep 1; exit 3"},
+		Args:        []string{"-c", `exec 0<&-; printf ready; read release < "$RELEASE_FIFO"; exit 3`},
 		Interactive: true,
+		Env:         map[string]string{"RELEASE_FIFO": releasePath},
+	}, func(stream *execTestStream) {
+		stream.requests = make(chan *v1.ExecRequest)
 	})
 	require.NotNil(t, receiveExecResponse(t, stream).GetStarted())
 
 	response := receiveExecResponse(t, stream)
 	require.Equal(t, []byte("ready"), response.GetStandardOutput().GetData())
 
-	// The command has closed its standard input, so these writes fail
+	// The second unbuffered send waits until the first write has been handled.
 	for range 2 {
-		stream.requests <- &v1.ExecRequest{
+		request := &v1.ExecRequest{
 			Type: &v1.ExecRequest_StandardInput{
 				StandardInput: &v1.IOChunk{Data: []byte("hello")},
 			},
 		}
+
+		select {
+		case stream.requests <- request:
+		case err := <-result:
+			t.Fatalf("Exec returned before processing input: %v", err)
+		case <-time.After(execTestTimeout):
+			t.Fatal("timed out sending standard input")
+		}
 	}
+
+	_, err = release.WriteString("\n")
+	require.NoError(t, err)
 
 	response = receiveExecResponse(t, stream)
 	require.EqualValues(t, 3, response.GetExit().GetCode())
