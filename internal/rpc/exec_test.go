@@ -144,6 +144,31 @@ func TestExecClosesStandardInputOnEmptyChunk(t *testing.T) {
 	require.NoError(t, receiveExecResult(t, result))
 }
 
+func TestExecIgnoresStandardInputAfterCommandClosesIt(t *testing.T) {
+	_, stream, result := startExecTest(t, &v1.ExecRequest_Command{
+		Name:        execTestShell,
+		Args:        []string{"-c", "exec 0<&-; printf ready; sleep 1; exit 3"},
+		Interactive: true,
+	})
+	require.NotNil(t, receiveExecResponse(t, stream).GetStarted())
+
+	response := receiveExecResponse(t, stream)
+	require.Equal(t, []byte("ready"), response.GetStandardOutput().GetData())
+
+	// The command has closed its standard input, so these writes fail
+	for range 2 {
+		stream.requests <- &v1.ExecRequest{
+			Type: &v1.ExecRequest_StandardInput{
+				StandardInput: &v1.IOChunk{Data: []byte("hello")},
+			},
+		}
+	}
+
+	response = receiveExecResponse(t, stream)
+	require.EqualValues(t, 3, response.GetExit().GetCode())
+	require.NoError(t, receiveExecResult(t, result))
+}
+
 func TestExecReportsStartFailureBeforeStarted(t *testing.T) {
 	tests := []struct {
 		name    string
