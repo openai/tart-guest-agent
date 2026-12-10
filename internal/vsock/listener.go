@@ -150,8 +150,9 @@ func acceptSocket(file *os.File) (int, error) {
 			}
 		}
 		if acceptErr == unix.EAGAIN {
-			// Let the runtime wait for readability, close, or a deadline.
-			return false
+			// Darwin VSOCK read waits can stall after the first connection.
+			// Let gRPC retry EAGAIN there; other platforms wait for readiness.
+			return runtime.GOOS == "darwin"
 		}
 		if acceptErr == nil {
 			unix.CloseOnExec(socketFD)

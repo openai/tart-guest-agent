@@ -24,7 +24,7 @@ import (
 const socketTestTimeout = 5 * time.Second
 
 func TestListenerRejectsGuestLocalConnections(t *testing.T) {
-	if runtime.GOOS != "darwin" {
+	if runtime.GOOS != darwinOS {
 		t.Skip("requires a macOS guest with VSOCK loopback")
 	}
 
@@ -73,12 +73,12 @@ func TestListenerRejectsGuestLocalConnections(t *testing.T) {
 				require.NoError(t, client.Close())
 			}
 
-			require.NoError(t, listener.file.SetReadDeadline(time.Now().Add(20*time.Millisecond)))
+			require.NoError(t, listener.file.SetReadDeadline(time.Now().Add(socketTestTimeout)))
 			connection, err := listener.Accept()
 			if connection != nil {
 				_ = connection.Close()
 			}
-			require.ErrorIs(t, err, os.ErrDeadlineExceeded, "reject the local peer and keep accepting")
+			require.ErrorIs(t, err, unix.EAGAIN, "reject the local peer and keep accepting")
 
 			if name == "connected peer" {
 				_, err = client.Read(make([]byte, 1))
@@ -176,9 +176,18 @@ func TestSocketDescriptorsNotInherited(t *testing.T) {
 	require.NoError(t, unix.Listen(socketFD, unix.SOMAXCONN))
 	requireSocketFlags(t, socketFD)
 
-	require.NoError(t, file.SetReadDeadline(time.Now().Add(20*time.Millisecond)))
+	deadline := 20 * time.Millisecond
+	if runtime.GOOS == darwinOS {
+		deadline = socketTestTimeout
+	}
+
+	require.NoError(t, file.SetReadDeadline(time.Now().Add(deadline)))
 	_, err = acceptSocket(file)
-	require.ErrorIs(t, err, os.ErrDeadlineExceeded)
+	if runtime.GOOS == darwinOS {
+		require.ErrorIs(t, err, unix.EAGAIN)
+	} else {
+		require.ErrorIs(t, err, os.ErrDeadlineExceeded)
+	}
 	require.NoError(t, file.SetReadDeadline(time.Time{}))
 
 	dialer := net.Dialer{Timeout: socketTestTimeout}
