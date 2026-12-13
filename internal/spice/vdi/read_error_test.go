@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"strconv"
 	"testing"
 
 	"github.com/cirruslabs/tart-guest-agent/internal/spice/vd"
@@ -42,6 +43,44 @@ func header() []byte {
 	binary.LittleEndian.PutUint32(data, vd.VDP_CLIENT_PORT)
 	binary.LittleEndian.PutUint32(data[4:], 4)
 	return data
+}
+
+func TestReadResumesChunkHeaderAfterDeadline(t *testing.T) {
+	for split := range len(header()) {
+		t.Run(strconv.Itoa(split), func(t *testing.T) {
+			stream := vdi.New(&steppedTransport{steps: []readStep{
+				{data: header()[:split], err: os.ErrDeadlineExceeded},
+				{data: header()[split:]},
+				{data: []byte("data")},
+				{data: header()},
+				{data: []byte("next")},
+			}})
+			buf := make([]byte, 8)
+			n, err := stream.Read(buf)
+			require.Zero(t, n)
+			require.ErrorIs(t, err, os.ErrDeadlineExceeded)
+
+			rest, err := io.ReadAll(stream)
+			require.NoError(t, err)
+			require.Equal(t, "datanext", string(rest))
+		})
+	}
+}
+
+func TestReadTruncatedHeaderAfterDeadlines(t *testing.T) {
+	stream := vdi.New(&steppedTransport{steps: []readStep{
+		{data: header()[:2], err: os.ErrDeadlineExceeded},
+		{data: header()[2:5], err: os.ErrDeadlineExceeded},
+	}})
+	buf := make([]byte, 4)
+	for range 2 {
+		n, err := stream.Read(buf)
+		require.Zero(t, n)
+		require.ErrorIs(t, err, os.ErrDeadlineExceeded)
+	}
+	n, err := stream.Read(buf)
+	require.Zero(t, n)
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
 }
 
 func TestReadPreservesPayloadReturnedWithError(t *testing.T) {
