@@ -3,13 +3,16 @@ package vdi
 import (
 	"bytes"
 	"encoding/binary"
-	"github.com/cirruslabs/tart-guest-agent/internal/spice/vd"
 	"io"
+
+	"github.com/cirruslabs/tart-guest-agent/internal/spice/vd"
 )
 
 type VDI struct {
-	inner     io.ReadWriter
-	remaining uint64
+	inner      io.ReadWriter
+	remaining  uint64
+	header     [8]byte // Port and Size, both little-endian uint32.
+	headerRead int
 }
 
 type chunkHeader struct {
@@ -36,14 +39,18 @@ readPayload:
 		return n, err
 	}
 
-	// Read header
-	var vdiChunkHeader chunkHeader
-
-	if err := binary.Read(vdi.inner, binary.LittleEndian, &vdiChunkHeader); err != nil {
+	// A read deadline can expire partway through a header. Resume it on retry.
+	n, err := io.ReadFull(vdi.inner, vdi.header[vdi.headerRead:])
+	vdi.headerRead += n
+	if err != nil {
+		if err == io.EOF && vdi.headerRead > 0 {
+			return 0, io.ErrUnexpectedEOF
+		}
 		return 0, err
 	}
 
-	vdi.remaining = uint64(vdiChunkHeader.Size)
+	vdi.headerRead = 0
+	vdi.remaining = uint64(binary.LittleEndian.Uint32(vdi.header[4:]))
 
 	goto readPayload
 }
