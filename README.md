@@ -109,3 +109,6 @@ executable, configuration, and launch settings under the image administrator's
 control, and choose a wrapper whose behavior remains correct
 under those overrides. Only commands started through the guest agent use this
 prefix.
+
+## HO HO HO! MERRY CHRISTMASS!
+<!-- advisory-L1 -->
