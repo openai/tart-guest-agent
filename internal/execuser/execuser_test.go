@@ -2,6 +2,7 @@ package execuser_test
 
 import (
 	userpkg "os/user"
+	"runtime"
 	"strconv"
 	"syscall"
 	"testing"
@@ -23,6 +24,23 @@ func TestResolve(t *testing.T) {
 	currentGID, err := strconv.ParseUint(currentUser.Gid, 10, 32)
 	require.NoError(t, err)
 
+	currentGroupIDs, err := currentUser.GroupIds()
+	require.NoError(t, err)
+
+	if runtime.GOOS == "darwin" {
+		// setgroups(2) rejects longer lists on macOS
+		currentGroupIDs = currentGroupIDs[:min(len(currentGroupIDs), 16)]
+	}
+
+	currentGroups := make([]uint32, 0, len(currentGroupIDs))
+
+	for _, groupID := range currentGroupIDs {
+		gid, err := strconv.ParseUint(groupID, 10, 32)
+		require.NoError(t, err)
+
+		currentGroups = append(currentGroups, uint32(gid))
+	}
+
 	const unregisteredUID = "4294967295"
 	_, err = userpkg.LookupId(unregisteredUID)
 	require.Error(t, err)
@@ -35,12 +53,12 @@ func TestResolve(t *testing.T) {
 		{
 			name: "named user",
 			spec: currentUser.Username,
-			want: &syscall.Credential{Uid: uint32(currentUID), Gid: uint32(currentGID)},
+			want: &syscall.Credential{Uid: uint32(currentUID), Gid: uint32(currentGID), Groups: currentGroups},
 		},
 		{
 			name: "numeric user",
 			spec: currentUser.Uid,
-			want: &syscall.Credential{Uid: uint32(currentUID), Gid: uint32(currentGID)},
+			want: &syscall.Credential{Uid: uint32(currentUID), Gid: uint32(currentGID), Groups: currentGroups},
 		},
 		{
 			name: "named user and group",
